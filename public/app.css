@@ -100,6 +100,37 @@ body { font-family: var(--sans); color: var(--ink); background: var(--bg-soft); 
 .toggle input:focus-visible + .toggle__track { outline: 2px solid #8aa4c8; outline-offset: 2px; }
 .toggle__label { display: inline-flex; align-items: center; gap: 7px; }
 
+/* visited filter + share link */
+.visited { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.seg { flex: 1; display: flex; padding: 3px; gap: 2px; border-radius: 999px; background: var(--bg-soft); border: 1px solid var(--line); }
+.seg button {
+  flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
+  border: 0; border-radius: 999px; padding: 5px 8px; cursor: pointer; background: transparent;
+  font: 500 12.5px/1.2 var(--sans); color: var(--ink-soft); transition: background .15s, color .15s;
+}
+.seg button:hover { color: var(--ink); }
+.seg button[aria-checked="true"] { background: var(--bg); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.seg button:focus-visible, .icon-btn:focus-visible, .visit-btn:focus-visible { outline: 2px solid #8aa4c8; outline-offset: 1px; }
+.icon-btn {
+  flex: none; width: 32px; height: 32px; display: grid; place-items: center; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 50%; background: var(--bg); color: var(--ink-soft);
+  transition: background .15s, color .15s;
+}
+.icon-btn:hover:not(:disabled) { background: var(--bg-soft); color: var(--ink); }
+.icon-btn:disabled { opacity: .4; cursor: default; }
+.icon-btn svg { width: 17px; height: 17px; fill: currentColor; }
+
+/* "Mark as visited" in the site details */
+.visit-btn {
+  display: inline-flex; align-items: center; gap: 6px; margin: 0 0 12px; padding: 6px 12px 6px 9px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--bg);
+  font: 600 12.5px/1.2 var(--sans); color: var(--ink); transition: background .15s, color .15s, border-color .15s;
+}
+.visit-btn:hover { background: var(--bg-soft); }
+.visit-btn svg { width: 15px; height: 15px; fill: currentColor; }
+.visit-btn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+.visit-btn[aria-pressed="true"]:hover { background: #3a3f45; }
+
 /* ---------------------------------------------------------------- card + hover tooltip */
 /* scale bar sits in the bottom row, left of the attribution "i" */
 .maplibregl-ctrl-bottom-right .maplibregl-ctrl-scale {
@@ -165,6 +196,17 @@ body { font-family: var(--sans); color: var(--ink); background: var(--bg-soft); 
   transition: opacity .2s, transform .2s;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+.notice { width: 380px; padding: 14px 16px; }
+.notice__text { margin: 0 0 10px; line-height: 1.45; }
+.notice__field { width: 100%; margin-bottom: 10px; padding: 6px 8px; border: 0; border-radius: 6px; font: 12px var(--sans); }
+.notice__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.notice__actions button {
+  border: 1px solid rgba(255,255,255,.3); border-radius: 999px; padding: 6px 12px; cursor: pointer;
+  background: transparent; color: #fff; font: 500 12.5px/1.2 var(--sans);
+}
+.notice__actions button:hover { background: rgba(255,255,255,.12); }
+.notice__actions .notice__primary { background: #fff; border-color: #fff; color: var(--ink); }
+.notice__actions .notice__primary:hover { background: #e8e8e8; }
 
 /* ---------------------------------------------------------------- sheet (phones) */
 .sheet {

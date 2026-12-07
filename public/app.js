@@ -8,11 +8,50 @@
   const state = {
     categories: new Set(["Cultural", "Natural", "Mixed"]),
     dangerOnly: false,
+    visitedFilter: "all",   // all | visited | unvisited
     features: [],
     popup: null,
     hoverId: null,
     previewId: null,
   };
+
+  // ---------------------------------------------------------------- visited sites
+  // Kept in this browser's localStorage; a share link (?visited=…) carries them to another device.
+  // The link is a bitset indexed by UNESCO reference number (bit n = site n), base64url-encoded:
+  // ~300 characters at most, and stable when new sites are inscribed (they get higher numbers).
+  const VISITED_KEY = "unesco-map:visited";
+  const visited = loadVisited();
+
+  function loadVisited() {
+    try {
+      const ids = JSON.parse(localStorage.getItem(VISITED_KEY) || "[]");
+      return new Set(Array.isArray(ids) ? ids.filter(Number.isInteger) : []);
+    } catch { return new Set(); }
+  }
+
+  function saveVisited() {
+    try { localStorage.setItem(VISITED_KEY, JSON.stringify([...visited].sort((a, b) => a - b))); }
+    catch { toast("Your browser did not let this page save visited sites."); }
+  }
+
+  function encodeVisited(ids) {
+    const max = Math.max(...ids);
+    const bytes = new Uint8Array((max >> 3) + 1);
+    ids.forEach((id) => (bytes[id >> 3] |= 1 << (id & 7)));
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function decodeVisited(s) {
+    try {
+      const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
+      const ids = [];
+      for (let i = 0; i < bin.length; i++) {
+        const b = bin.charCodeAt(i);
+        for (let k = 0; k < 8; k++) if (b & (1 << k)) ids.push(i * 8 + k);
+      }
+      return ids;
+    } catch { return null; }
+  }
 
   const tooltip = new maplibregl.Popup({
     className: "site-tooltip", closeButton: false, closeOnClick: false, offset: 10, maxWidth: "260px",
@@ -124,6 +163,7 @@
     const hover = ["case", ["boolean", ["feature-state", "hover"], false], 1.35, 1];
     const radius = (extra = 0) => ["interpolate", ["linear"], ["zoom"],
       ...STOPS.flatMap(([z, r]) => [z, ["+", ["*", r, hover], extra * (z < 6 ? 0.6 : 1)]])];
+    const isVisited = ["boolean", ["feature-state", "visited"], false];
     const categoryColor = ["match", ["get", "category"],
       "Cultural", COLORS.Cultural, "Natural", COLORS.Natural, "Mixed", COLORS.Mixed, "#888"];
 
@@ -149,9 +189,26 @@
       paint: {
         "circle-radius": radius(),
         "circle-color": categoryColor,
-        "circle-stroke-color": "#ffffff",
-        "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 1, 0.8, 8, 1.6],
+        "circle-stroke-color": ["case", isVisited, "#1f2328", "#ffffff"],
+        "circle-stroke-width": ["interpolate", ["linear"], ["zoom"],
+          1, ["case", isVisited, 1.3, 0.8], 8, ["case", isVisited, 2.2, 1.6]],
         "circle-opacity": 0.95,
+      },
+    });
+
+    // white check mark on visited dots, once they are big enough to hold one
+    map.addImage("visited-check", checkIcon(), { pixelRatio: 2 });
+    map.addLayer({
+      id: "sites-visited",
+      type: "symbol",
+      source: "sites",
+      minzoom: 4,
+      filter: ["==", ["id"], -1],
+      layout: {
+        "icon-image": "visited-check",
+        "icon-size": ["interpolate", ["linear"], ["zoom"], 4, 0.55, 6, 0.8, 10, 1.15, 14, 1.4],
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true,
       },
     });
 
@@ -183,9 +240,11 @@
       },
     });
 
+    visited.forEach((id) => map.setFeatureState({ source: "sites", id }, { visited: true }));
     applyFilters();
     map.on("moveend", renderVisibleCount);
 
+    importVisitedFromUrl();
     const fromUrl = new URLSearchParams(location.search).get("site");
     if (fromUrl) {
       const f = state.features.find((x) => String(x.id) === fromUrl);
@@ -254,9 +313,25 @@
     applyFilters();
   });
 
+  const visitedSeg = document.getElementById("visited-filter");
+  visitedSeg.addEventListener("click", (e) => {
+    const btn = e.target.closest("button");
+    if (btn) setVisitedFilter(btn.dataset.v);
+  });
+  document.getElementById("share-visited").addEventListener("click", shareVisited);
+
+  function setVisitedFilter(v) {
+    state.visitedFilter = v;
+    visitedSeg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.v === v)));
+    applyFilters();
+  }
+
   function filterExpr() {
     const parts = ["all", ["in", ["get", "category"], ["literal", [...state.categories]]]];
     if (state.dangerOnly) parts.push(["==", ["get", "danger"], 1]);
+    const inVisited = ["in", ["id"], ["literal", [...visited]]];
+    if (state.visitedFilter === "visited") parts.push(inVisited);
+    if (state.visitedFilter === "unvisited") parts.push(["!", inVisited]);
     return parts;
   }
 
@@ -265,19 +340,100 @@
     const f = filterExpr();
     map.setFilter("sites", f);
     map.setFilter("sites-danger", [...f, ["==", ["get", "danger"], 1]]);
+    map.setFilter("sites-visited", [...f, ["in", ["id"], ["literal", [...visited]]]]);
     renderVisibleCount();
   }
 
-  const isShown = (p) => state.categories.has(p.category) && (!state.dangerOnly || p.danger === 1);
+  const isShown = (f) => {
+    const p = f.properties;
+    if (!state.categories.has(p.category) || (state.dangerOnly && p.danger !== 1)) return false;
+    if (state.visitedFilter === "all") return true;
+    return visited.has(f.id) === (state.visitedFilter === "visited");
+  };
 
   function renderCounts() {
-    const n = { Cultural: 0, Natural: 0, Mixed: 0, danger: 0 };
-    state.features.forEach(({ properties: p }) => { n[p.category]++; if (p.danger) n.danger++; });
+    const n = { Cultural: 0, Natural: 0, Mixed: 0, danger: 0, visited: 0 };
+    state.features.forEach(({ id, properties: p }) => {
+      n[p.category]++;
+      if (p.danger) n.danger++;
+      if (visited.has(id)) n.visited++;
+    });
     document.querySelectorAll("[data-n]").forEach((el) => (el.textContent = n[el.dataset.n].toLocaleString()));
+    document.getElementById("share-visited").disabled = !n.visited;
+  }
+
+  // Mark or unmark one site, everywhere it shows.
+  function setVisited(id, on) {
+    on ? visited.add(id) : visited.delete(id);
+    saveVisited();
+    visitedChanged([id]);
+  }
+
+  function visitedChanged(ids) {
+    if (map.getSource("sites")) ids.forEach((id) => map.setFeatureState({ source: "sites", id }, { visited: visited.has(id) }));
+    renderCounts();
+    applyFilters();
+    document.querySelectorAll(".visit-btn").forEach(syncVisitButton);
+  }
+
+  // Replace the whole set (import, or another tab changed it).
+  function replaceVisited(ids, { save = true } = {}) {
+    const touched = new Set([...visited, ...ids]);
+    visited.clear();
+    ids.forEach((id) => visited.add(id));
+    if (save) saveVisited();
+    visitedChanged([...touched]);
+  }
+
+  // another tab of this site marked something
+  window.addEventListener("storage", (e) => {
+    if (e.key === VISITED_KEY) replaceVisited([...loadVisited()], { save: false });
+  });
+
+  function importVisitedFromUrl() {
+    const u = new URL(location.href);
+    const raw = u.searchParams.get("visited");
+    if (raw == null) return;
+    u.searchParams.delete("visited");
+    history.replaceState(null, "", u);
+
+    const known = new Set(state.features.map((f) => f.id));
+    const incoming = (decodeVisited(raw) || []).filter((id) => known.has(id));
+    if (!incoming.length) return toast("This link does not contain any visited sites.");
+
+    const added = incoming.filter((id) => !visited.has(id));
+    const plural = (n) => `${n.toLocaleString()} site${n === 1 ? "" : "s"}`;
+    if (!visited.size) {
+      replaceVisited(incoming);
+      return toast(`Imported ${plural(incoming.length)} you have visited.`);
+    }
+    if (!added.length && incoming.length === visited.size) return toast("Your visited sites are already up to date.");
+
+    notice(`This link has ${plural(incoming.length)} marked as visited; this browser has ${plural(visited.size)}.`, [
+      ["Merge both", () => { replaceVisited([...visited, ...incoming]); toast(`Added ${plural(added.length)}.`); }],
+      ["Use the link’s", () => replaceVisited(incoming)],
+      ["Keep mine", null],
+    ]);
+  }
+
+  async function shareVisited() {
+    if (!visited.size) return;
+    const url = new URL(location.pathname, location.origin);
+    url.searchParams.set("visited", encodeVisited([...visited]));
+    try {
+      await navigator.clipboard.writeText(url.href);
+      toast("Link copied. Open it on another device to bring your visited sites along.");
+    } catch {
+      const field = el("input", "notice__field");
+      field.readOnly = true;
+      field.value = url.href;
+      notice("Copy this link to bring your visited sites to another device:", [["Done", null]], field);
+      field.select();
+    }
   }
 
   function renderVisibleCount() {
-    const shown = state.features.filter((f) => isShown(f.properties)).length;
+    const shown = state.features.filter(isShown).length;
     document.getElementById("count-visible").textContent = shown.toLocaleString();
   }
 
@@ -330,7 +486,8 @@
       if (p.danger) dot.style.boxShadow = `0 0 0 2px ${DANGER}`;
       const name = el("span", "r-name");
       highlight(name, p.name, terms);
-      li.append(dot, name, el("span", "r-meta", `${p.countries} · ${p.category}${p.year ? " · " + p.year : ""}`));
+      const meta = [p.countries, p.category, p.year, visited.has(f.id) && "✓ Visited"].filter(Boolean).join(" · ");
+      li.append(dot, name, el("span", "r-meta", meta));
       li.addEventListener("mouseenter", () => previewSite(f));
       li.addEventListener("mousedown", (e) => { e.preventDefault(); choose(f); });
       list.append(li);
@@ -358,13 +515,14 @@
     closeResults();
     input.value = f.properties.name;
     // make sure the chosen site is visible under the current filters
-    if (!isShown(f.properties)) {
+    if (!isShown(f)) {
       state.categories.add(f.properties.category);
       document.querySelector(`.filters input[value="${f.properties.category}"]`).checked = true;
       if (state.dangerOnly && !f.properties.danger) {
         state.dangerOnly = false;
         document.getElementById("danger-only").checked = false;
       }
+      if (!isShown(f)) setVisitedFilter("all");
       applyFilters();
     }
     flyToSite(f);
@@ -468,22 +626,22 @@
     });
 
     const base = state.features.find((f) => f.id === id)?.properties;
-    renderCard(card, base ? { ...base, loading: true } : { loading: true });
+    renderCard(card, id, base ? { ...base, loading: true } : { loading: true });
 
     try {
       const res = await fetch(`api/sites/${id}.json`);
       if (!res.ok) throw new Error(res.statusText);
       const site = await res.json();
       if (state.popup === popup) {
-        renderCard(card, { ...site, coords }, () => ensureSiteVisible(popup));
+        renderCard(card, id, { ...site, coords }, () => ensureSiteVisible(popup));
         ensureSiteVisible(popup);
       }
     } catch {
-      if (state.popup === popup) renderCard(card, { ...base, coords, description: "Details could not be loaded." });
+      if (state.popup === popup) renderCard(card, id, { ...base, coords, description: "Details could not be loaded." });
     }
   }
 
-  function renderCard(card, s, onImage) {
+  function renderCard(card, id, s, onImage) {
     card.innerHTML = "";
 
     const media = el("div", "card__media");
@@ -517,6 +675,14 @@
     const meta = [s.countries, s.year && `Inscribed ${s.year}`].filter(Boolean).join(" · ");
     if (meta) body.append(el("p", "card__meta", meta));
 
+    const visit = el("button", "visit-btn");
+    visit.type = "button";
+    visit.dataset.id = id;
+    visit.title = "Toggle with the V key";
+    visit.addEventListener("click", () => setVisited(id, !visited.has(id)));
+    syncVisitButton(visit);
+    body.append(visit);
+
     if (s.loading) body.append(el("div", "card__desc card__desc--loading"));
     else if (s.description) body.append(el("p", "card__desc", s.description));
 
@@ -530,12 +696,23 @@
     card.append(body);
   }
 
+  function syncVisitButton(btn) {
+    const on = visited.has(Number(btn.dataset.id));
+    btn.setAttribute("aria-pressed", String(on));
+    btn.innerHTML = on ? `${ICON_CHECK}Visited` : `${ICON_PLUS}Mark as visited`;
+  }
+
   // ---------------------------------------------------------------- keyboard
   // "f" toggles full screen (the whole page, so the panel stays usable); Esc exits as usual.
+  // "v" marks the open site as visited (or not).
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "f" && e.key !== "F") return;
     if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
     if (e.target.closest("input, textarea, select, [contenteditable]")) return;
+    if ((e.key === "v" || e.key === "V") && state.popup && state.selectedId != null) {
+      e.preventDefault();
+      return setVisited(state.selectedId, !visited.has(state.selectedId));
+    }
+    if (e.key !== "f" && e.key !== "F") return;
     const doc = document, root = doc.documentElement;
     const current = doc.fullscreenElement || doc.webkitFullscreenElement;
     const enter = root.requestFullscreen || root.webkitRequestFullscreen;
@@ -555,10 +732,51 @@
     setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 300); }, 4500);
   }
 
+  // A toast that waits for an answer: actions are [label, fn|null]; any button dismisses it.
+  function notice(message, actions, extra) {
+    document.querySelector(".toast.notice")?.remove();
+    const t = el("div", "toast notice");
+    t.setAttribute("role", "alertdialog");
+    t.append(el("p", "notice__text", message));
+    if (extra) t.append(extra);
+    const row = el("div", "notice__actions");
+    actions.forEach(([label, fn], i) => {
+      const b = el("button", i === 0 ? "notice__primary" : null, label);
+      b.type = "button";
+      b.addEventListener("click", () => {
+        t.classList.remove("show");
+        setTimeout(() => t.remove(), 300);
+        fn?.();
+      });
+      row.append(b);
+    });
+    t.append(row);
+    document.body.append(t);
+    requestAnimationFrame(() => t.classList.add("show"));
+  }
+
+  // white tick on a transparent 20×20 canvas (shown at 10 css px, pixelRatio 2)
+  function checkIcon() {
+    const c = document.createElement("canvas");
+    c.width = c.height = 20;
+    const g = c.getContext("2d");
+    g.strokeStyle = "#fff";
+    g.lineWidth = 3.2;
+    g.lineCap = g.lineJoin = "round";
+    g.beginPath();
+    g.moveTo(4.5, 10.5);
+    g.lineTo(8.5, 14.5);
+    g.lineTo(15.5, 6);
+    g.stroke();
+    return g.getImageData(0, 0, 20, 20);
+  }
+
   const ICON_EXTERNAL = '<svg class="link__ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h7v7h-2V6.4l-9.3 9.3-1.4-1.4L17.6 5H14V3ZM5 5h6v2H5v12h12v-6h2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"/></svg>';
   const ICON_UNESCO = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 2 7v2h20V7L12 2Zm-7 9v7h2v-7H5Zm4 0v7h2v-7H9Zm4 0v7h2v-7h-2Zm4 0v7h2v-7h-2ZM2 20v2h20v-2H2Z"/></svg>';
   const ICON_WIKI = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 5h6v1.2l-1.6.3 3.9 9.2 2.1-4.8-2-4.4-1.4-.3V5h5.6v1.2l-1.4.3 1.2 2.9 1.4-2.9-1.5-.3V5h4.6v1.2l-1.6.4-2.4 5 2.6 5.6 3.8-9.1-1.7-.6V5H23v1.2l-1.3.4-5.6 12.9h-1l-3-6.6-3 6.6h-1L2.4 6.6 1 6.2V5Z"/></svg>';
 
+  const ICON_CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 16.2-4.2-4.2-1.4 1.4 5.6 5.6 11-11-1.4-1.4z"/></svg>';
+  const ICON_PLUS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>';
   const ICON_PIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 1 7 7c0 5.2-7 13-7 13S5 14.2 5 9a7 7 0 0 1 7-7Zm0 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg>';
 
   // coords are [lng, lat] (GeoJSON order); Google wants "lat,lng"

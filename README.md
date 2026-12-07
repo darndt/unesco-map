@@ -54,3 +54,7 @@ Raw downloads are cached in `data/raw/`; run any import with `REFRESH=1` to re-d
 - Search by site name or country (accent-insensitive, keyboard navigable)
 - Popup: image, generated description, links to UNESCO, Wikipedia and Wikidata
 - Shareable links: `?site=668` opens Angkor
+- Visited sites: mark a site in its details (or press <kbd>V</kbd>); visited dots get a dark ring and a tick, and
+  the panel filters All / Visited / Not visited. They are saved in the browser (localStorage), no account needed.
+  The link button copies `?visited=…` (a bitset over UNESCO reference numbers, ≤ ~300 characters); opening it
+  on another device imports the list, offering to merge or replace when that browser already has some.
